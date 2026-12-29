@@ -1,0 +1,56 @@
+[project]
+name = "ekie"
+version = "0.1.0"
+description = "Enterprise Knowledge Intelligence Engine: hybrid GraphRAG with access control, validated citations and a reproducible evaluation"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "anthropic>=1.0",
+    "fastapi>=0.115",
+    "networkx>=3.3",
+    "numpy>=2.0",
+    "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "qdrant-client>=1.12",
+    "rank-bm25>=0.2.2",
+    "sentence-transformers>=3.3",
+    "torch>=2.6",
+    "streamlit>=1.52",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+ekie = "ekie.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3", "httpx>=0.27", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ekie"]
+
+# CPU-only torch keeps the install and the Docker image small.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["models: needs the embedding and reranker models (slower)"]
+
+[tool.ruff]
+line-length = 200
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]   # long prose strings and table rows are kept on one line
+
+[tool.ruff.lint.isort]
+known-first-party = ["ekie", "conftest"]

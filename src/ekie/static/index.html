@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halden Commerce knowledge search</title>
+<style>
+  :root { --ink:#17212b; --muted:#5d6b78; --line:#d9e0e6; --bg:#f6f8f9; --card:#fff; --accent:#0b6e6e; --warn:#9a5b00; --warn-bg:#fff6e0; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e6ebef; --muted:#9aa7b3; --line:#2c3944; --bg:#11181e; --card:#18222b; --accent:#4fc1c1; --warn:#f0c060; --warn-bg:#3a2e12; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  form { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  input[type=text], select, button { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+  input[type=text] { width: 100%; }
+  button { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: progress; }
+  .controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; color: var(--muted); font-size: .9rem; }
+  .controls select { padding: 6px 8px; }
+  .examples { margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .examples button { background: transparent; color: var(--accent); border-color: var(--line); font-weight: 400; font-size: .85rem; padding: 5px 10px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-top: 18px; }
+  h2 { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  #answer { font-size: 1.05rem; white-space: pre-wrap; }
+  .abstain { color: var(--warn); }
+  .warn { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 12px; margin-top: 12px; font-size: .9rem; }
+  ul { margin: 0; padding-left: 20px; } li { margin: 6px 0; }
+  code, .mono { font: .85rem ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+  .quote { color: var(--muted); }
+  .meta { color: var(--muted); font-size: .85rem; margin-top: 14px; }
+  details { margin-top: 8px; } summary { cursor: pointer; color: var(--muted); }
+  .tag { display:inline-block; font-size:.72rem; border:1px solid var(--line); border-radius:99px; padding:0 7px; margin-left:6px; color:var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Halden Commerce knowledge search</h1>
+  <p class="sub">Answers come only from the fictional company's runbooks, service catalog, ownership records and incident notes, with the passages and relationship path that support them.</p>
+  <form id="form">
+    <input id="q" type="text" maxlength="500" placeholder="Who must approve a release of product-catalog right now?" aria-label="Question" required>
+    <button id="go" type="submit">Ask</button>
+    <div class="controls">
+      <label>Signed in as <select id="role"><option value="demo-employee">employee</option><option value="demo-security">security officer</option></select></label>
+      <label>Retrieval <select id="variant"><option value="hybrid_graph">hybrid + graph</option><option value="hybrid">hybrid</option><option value="dense">dense only</option></select></label>
+    </div>
+  </form>
+  <div class="examples" id="examples"></div>
+
+  <section id="result" hidden>
+    <h2>Answer</h2>
+    <div id="answer"></div>
+    <div id="warnings"></div>
+    <div id="citations-block"><h2 style="margin-top:18px">Cited passages</h2><ul id="citations"></ul></div>
+    <div id="graph-block"><h2 style="margin-top:18px">Relationship path</h2><ul id="paths" class="mono"></ul></div>
+    <details><summary>All retrieved passages</summary><ul id="passages"></ul></details>
+    <div class="meta" id="meta"></div>
+  </section>
+  <section id="error" hidden><h2>Something went wrong</h2><div id="error-text"></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const examples = ["Who must approve a release of product-catalog right now?", "Which services depend on feature-store, and which team owns each of them?",
+  "What should I do when config-store loses quorum?", "How many accounts were targeted in the credential stuffing campaign?", "Who is the CEO of Halden Commerce?"];
+for (const text of examples) {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = text;
+  b.onclick = () => { $("q").value = text; $("form").requestSubmit(); };
+  $("examples").append(b);
+}
+function item(parent, build) { const li = document.createElement("li"); build(li); parent.append(li); }
+function el(tag, text, cls) { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; }
+
+$("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  $("go").disabled = true; $("go").textContent = "Searching…"; $("error").hidden = true;
+  try {
+    const res = await fetch("/query", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + $("role").value },
+      body: JSON.stringify({ question: $("q").value, variant: $("variant").value }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The request was rejected (" + res.status + ").");
+    $("answer").textContent = data.answer; $("answer").className = data.answerable ? "" : "abstain";
+    $("warnings").replaceChildren(...data.warnings.map(w => el("div", w, "warn")));
+    $("citations").replaceChildren(); $("paths").replaceChildren(); $("passages").replaceChildren();
+    for (const c of data.citations) item($("citations"), li => li.append(el("code", c.source_id), el("span", " " + c.title + " "), el("div", "“" + c.quote + "”", "quote")));
+    $("citations-block").hidden = data.citations.length === 0;
+    for (const p of data.graph.paths) item($("paths"), li => li.textContent = p);
+    $("graph-block").hidden = !data.graph.used;
+    for (const p of data.passages) item($("passages"), li => { li.append(el("code", p.chunk_id)); for (const s of p.sources) li.append(el("span", s, "tag")); li.append(el("div", p.text.split("\n").slice(1).join(" "), "quote")); });
+    const cost = data.usage.cost_usd == null ? "" : " · about $" + data.usage.cost_usd.toFixed(4);
+    $("meta").textContent = "Route: " + data.route + " (" + data.graph.reason + ") · " + data.passages.length + " passages, about " + data.context_tokens_estimate +
+      " context tokens · retrieval " + Math.round(data.timings_ms.retrieval) + " ms, total " + Math.round(data.timings_ms.total) + " ms · generator: " +
+      (data.model || data.generator) + cost + " · trace " + data.trace_id;
+    $("result").hidden = false;
+  } catch (err) {
+    $("error-text").textContent = err.message + " Check that the server is running, then try again."; $("error").hidden = false; $("result").hidden = true;
+  } finally { $("go").disabled = false; $("go").textContent = "Ask"; }
+});
+</script>
+</body>
+</html>
