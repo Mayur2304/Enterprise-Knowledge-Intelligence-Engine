@@ -56,11 +56,12 @@ flowchart LR
 | Ingestion | Keeps only the newest version of each document, chunks by section, gives every chunk a stable ID such as `INC-2035#summary`, and re-embeds only chunks whose content hash changed | [src/ekie/ingest.py](src/ekie/ingest.py) |
 | Graph | 72 nodes (27 services, 8 teams, 37 incidents) and 111 edges (`OWNS`, `DEPENDS_ON`, `AFFECTS`). Ownership and dependencies come from the CSV catalog; incident relations are extracted from incident notes. Every edge records its source and the passage that states it | [src/ekie/graph.py](src/ekie/graph.py) |
 | Retrieval | Dense (bge-small), BM25, reciprocal rank fusion, graph walk, cross-encoder rerank, context assembly under a passage and token budget | [src/ekie/retrieval.py](src/ekie/retrieval.py) |
-| Generation | Claude with a structured output (answerable, answer, citations with verbatim quotes). Each citation is checked against the supplied passages before the answer is returned | [src/ekie/generate.py](src/ekie/generate.py) |
+| Generation | Claude, or a local open-source model through Ollama, with a structured output (answerable, answer, citations with verbatim quotes). Each citation is checked against the supplied passages before the answer is returned | [src/ekie/generate.py](src/ekie/generate.py) |
 | Pipeline | Confidence gate, safe fallback when the LLM fails, trace log | [src/ekie/pipeline.py](src/ekie/pipeline.py) |
 | API and UI | FastAPI with `/query`, `/health` and a one-page search UI | [src/ekie/api.py](src/ekie/api.py) |
 | Streamlit frontend | Single-process app for hosting: ask questions, switch role and retrieval strategy, see citations, relationship path and saved evaluation results. Hosting steps: [docs/deployment.md](docs/deployment.md) | [streamlit_app.py](streamlit_app.py) |
 | Evaluation | One command that produces the tables above | [src/ekie/evaluation/run.py](src/ekie/evaluation/run.py) |
+| LLM-judged evaluation | DeepEval metrics in four tiers: contextual recall and precision for the retriever, faithfulness and answer relevancy for the generator, the RAG triad for the pipeline, and G-Eval correctness and completeness for the application. See [docs/evaluation.md](docs/evaluation.md) | [src/ekie/evaluation/judge.py](src/ekie/evaluation/judge.py) |
 
 ## Quick start
 
@@ -81,13 +82,23 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 
 Without credentials the service still runs: it returns the retrieved passages verbatim, labelled as `extractive`, instead of a written answer.
 
+To write answers with a free local model instead, install [Ollama](https://ollama.com) and select it:
+
+```bash
+ollama pull llama3.2:3b
+EKIE_MODELS_GENERATOR=ollama uv run ekie serve    # PowerShell: $env:EKIE_MODELS_GENERATOR = "ollama"; uv run ekie serve
+```
+
+The model is set by `ollama_model` in [config.yaml](config.yaml). A small local model joins facts across passages less reliably than Claude and quotes less exactly, so more answers are withheld by citation validation. If Ollama is not running, the service falls back to `extractive` with a warning.
+
 Other commands:
 
 ```bash
 uv run ekie ask "Which services depend on feature-store, and which team owns each of them?"
 uv run ekie eval --split dev          # reproducible evaluation; writes results/eval_dev.md and .json
+uv run --group judge ekie judge --split dev --limit 3   # LLM-judged metrics with DeepEval (faithfulness, answer relevancy, ...)
 uv run ekie generate-data             # regenerate the synthetic corpus and questions (deterministic)
-uv run pytest -m "not models"         # 28 unit tests, about 10 seconds, no model downloads
+uv run pytest -m "not models"         # 41 unit tests, about 15 seconds, no model downloads
 uv run pytest -m models               # retrieval regression check with the real models
 docker compose up --build             # containerised service with a health check
 ```

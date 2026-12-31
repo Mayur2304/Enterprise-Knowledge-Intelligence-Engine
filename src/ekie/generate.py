@@ -1,7 +1,8 @@
 """Grounded answer generation with citations that are checked before anything is returned.
 
-Two generators share one interface:
+Three generators share one interface:
   ClaudeGenerator      hosted LLM, structured output (answerable / answer / citations with verbatim quotes)
+  OllamaGenerator      local open-source model served by Ollama, same structured output, no key and no cost
   ExtractiveGenerator  no LLM; returns the best passages as they are. Used when no credentials are
                        configured and as the safe fallback when the LLM call fails.
 """
@@ -124,9 +125,69 @@ class ClaudeGenerator:
         raise GenerationError(f"LLM stopped without a usable answer ({response.stop_reason})")
 
 
+# The Draft schema written out flat: Ollama turns it into a grammar that the model's output must follow.
+DRAFT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answerable": {"type": "boolean"},
+        "answer": {"type": "string"},
+        "citations": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"source_id": {"type": "string"}, "quote": {"type": "string"}},
+            "required": ["source_id", "quote"]}},
+    },
+    "required": ["answerable", "answer", "citations"],
+}
+
+
+class OllamaGenerator:
+    """Local open-source model served by Ollama (https://ollama.com). Nothing leaves the machine."""
+    name = "ollama"
+
+    def __init__(self, model: str, url: str, num_ctx: int, timeout: float, transport=None):
+        import httpx
+
+        self.model, self.url, self.num_ctx, self.timeout = model, url.rstrip("/"), num_ctx, timeout
+        self.client = httpx.Client(base_url=self.url, timeout=timeout, transport=transport)
+
+    def generate(self, question, passages, path_lines, paths_complete) -> Generation:
+        import httpx
+
+        payload = {"model": self.model, "stream": False, "format": DRAFT_SCHEMA,
+                   "options": {"temperature": 0, "num_ctx": self.num_ctx},
+                   "messages": [{"role": "system", "content": SYSTEM},
+                                {"role": "user", "content": build_prompt(question, passages, path_lines, paths_complete)}]}
+        usage_in = usage_out = 0
+        for attempt in range(2):   # one retry when the output does not match the schema
+            try:
+                response = self.client.post("/api/chat", json=payload)
+            except httpx.TimeoutException as e:
+                raise GenerationError(f"local model did not answer within {self.timeout:.0f} s") from e
+            except httpx.TransportError as e:
+                raise GenerationError(f"Ollama could not be reached at {self.url} (is it running?)") from e
+            if response.status_code == 404:
+                raise GenerationError(f"Ollama does not have the model {self.model}; run `ollama pull {self.model}`")
+            if response.status_code != 200:
+                raise GenerationError(f"Ollama request failed with status {response.status_code}: {response.text[:200]}")
+            try:
+                body = response.json()
+                usage_in += body.get("prompt_eval_count") or 0
+                usage_out += body.get("eval_count") or 0
+                draft = Draft.model_validate_json(body["message"]["content"])
+            except (KeyError, TypeError, ValueError) as e:   # truncated or malformed JSON
+                if attempt == 0:
+                    continue
+                raise GenerationError("local model returned output that does not match the answer schema") from e
+            warnings = []
+            if (body.get("prompt_eval_count") or 0) + (body.get("eval_count") or 0) >= self.num_ctx:
+                warnings.append(f"the prompt filled the local model's {self.num_ctx}-token context window and may have been cut off; raise ollama_num_ctx")
+            return Generation(draft, self.name, body.get("model") or self.model, usage_in, usage_out, None, warnings)
+
+
 class ExtractiveGenerator:
     """No language model: return the highest-ranked passages verbatim so the service is usable without credentials."""
     name = "extractive"
+    model = None
 
     def generate(self, question, passages, path_lines, paths_complete) -> Generation:
         top = passages[:2]

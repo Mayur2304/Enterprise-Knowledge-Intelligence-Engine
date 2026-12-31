@@ -23,6 +23,10 @@ class Models(BaseModel):
     llm_fallbacks: bool = True
     llm_timeout_seconds: float = 60
     generator: str = "auto"
+    ollama_model: str = "llama3.2:3b"
+    ollama_url: str = "http://localhost:11434"
+    ollama_num_ctx: int = 4096
+    ollama_timeout_seconds: float = 180
 
 
 class Chunking(BaseModel):
@@ -46,6 +50,16 @@ class Abstention(BaseModel):
     min_rerank_score: float
 
 
+class Judge(BaseModel):
+    """The LLM that scores answers in `ekie judge`. It is separate from the model that writes them."""
+    provider: str = "ollama"
+    model: str = "llama3.2:3b"
+    threshold: float = 0.7
+    timeout_seconds: float = 300
+    max_output_tokens: int = 1500
+    repeat_penalty: float = 1.3
+
+
 class Settings(BaseModel):
     root: Path
     paths: Paths
@@ -53,6 +67,7 @@ class Settings(BaseModel):
     chunking: Chunking
     retrieval: Retrieval
     abstention: Abstention
+    judge: Judge = Judge()
     roles: dict[str, list[str]]
 
     def allowed_access(self, role: str) -> list[str]:

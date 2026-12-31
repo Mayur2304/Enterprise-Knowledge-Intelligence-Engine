@@ -78,7 +78,7 @@ def create_app(engine=None) -> FastAPI:
         return {"status": "ok", "uptime_seconds": round(time.time() - state["started"]),
                 "index": {"documents": e.retriever.manifest["documents"], "chunks": len(e.retriever.chunks), "graph_nodes": g["nodes"], "graph_edges": g["edges"]},
                 "models": {"embedding": e.s.models.embedding, "reranker": e.s.models.reranker,
-                           "generator": e.generator.name, "llm": e.s.models.llm if e.generator.name == "claude" else None},
+                           "generator": e.generator.name, "llm": getattr(e.generator, "model", None)},
                 "default_variant": e.s.retrieval.variant, "demo_tokens": demo_tokens}
 
     @app.post("/query")

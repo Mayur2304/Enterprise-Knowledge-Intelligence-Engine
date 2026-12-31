@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .config import Settings
-from .generate import ClaudeGenerator, ExtractiveGenerator, GenerationError, has_credentials, validate_citations
+from .generate import ClaudeGenerator, ExtractiveGenerator, GenerationError, OllamaGenerator, has_credentials, validate_citations
 from .models import Embedder, Reranker
 from .retrieval import Retrieved, Retriever
 
@@ -25,6 +25,8 @@ class Engine:
             self.generator = generator
         elif m.generator == "claude" or (m.generator == "auto" and has_credentials()):
             self.generator = ClaudeGenerator(m.llm, m.llm_effort, m.llm_fallbacks, m.llm_timeout_seconds)
+        elif m.generator == "ollama":
+            self.generator = OllamaGenerator(m.ollama_model, m.ollama_url, m.ollama_num_ctx, m.ollama_timeout_seconds)
         else:
             self.generator = self.extractive
         self._log_lock = threading.Lock()

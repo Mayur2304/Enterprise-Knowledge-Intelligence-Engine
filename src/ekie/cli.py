@@ -1,4 +1,4 @@
-"""Command line: ekie generate-data | ingest | ask | eval | serve"""
+"""Command line: ekie generate-data | ingest | ask | eval | judge | serve"""
 import argparse
 import json
 import sys
@@ -19,6 +19,12 @@ def main(argv=None):
     p.add_argument("--split", choices=["dev", "test"], default="dev")
     p.add_argument("--generate", choices=["auto", "on", "off"], default="auto",
                    help="also generate and grade answers (needs Claude credentials); auto = on when credentials exist")
+    p = sub.add_parser("judge", help="score retrieval and answers with an LLM judge (DeepEval) and write results/")
+    p.add_argument("--split", choices=["dev", "test"], default="dev")
+    p.add_argument("--tier", nargs="+", choices=["retriever", "generator", "pipeline", "application"], default=None,
+                   help="which tiers to run; default is all four")
+    p.add_argument("--limit", type=int, default=None, help="judge only the first N questions (a local judge is slow)")
+    p.add_argument("--variant", choices=["dense", "hybrid", "hybrid_graph"], default=None)
     p = sub.add_parser("serve", help="run the API and search UI")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
@@ -64,6 +70,10 @@ def main(argv=None):
         from .evaluation.run import run
 
         run(settings, args.split, args.generate)
+    elif args.command == "judge":
+        from .evaluation.judge import TIERS, run_judge
+
+        run_judge(settings, args.split, tuple(args.tier or TIERS), args.limit, args.variant)
     elif args.command == "serve":
         import uvicorn
 

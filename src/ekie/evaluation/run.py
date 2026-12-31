@@ -1,6 +1,8 @@
 """Reproducible evaluation: `ekie eval --split dev|test`.
 
-Retrieval metrics always run. Answer metrics run when a hosted LLM is configured (or --generate on).
+Retrieval metrics always run. Answer metrics run when an LLM (Claude or Ollama) is configured (or --generate on).
+Nothing here uses an LLM as a judge: each metric is computed from the labelled evidence and the labelled facts.
+The LLM-judged metrics (faithfulness, answer relevancy and the rest) are in judge.py: `ekie judge`.
 Definitions are in docs/evaluation.md; keep the two in sync.
 """
 import json
@@ -25,6 +27,11 @@ def grade(answer: str, include: list[list[str]], exclude: list[str]) -> bool:
     return all(any(contains(answer, alt) for alt in alts) for alts in include) and not any(contains(answer, x) for x in exclude)
 
 
+def fact_coverage(answer: str, include: list[list[str]]) -> float:
+    """Share of the required facts the answer contains. Unlike `grade`, this gives partial credit."""
+    return sum(any(contains(answer, alt) for alt in alts) for alts in include) / len(include)
+
+
 def percentile(values: list[float], p: float) -> float:
     ordered = sorted(values)
     k = (len(ordered) - 1) * p
@@ -46,7 +53,8 @@ def retrieval_record(q: dict, r) -> dict:
     if q["answerable"]:
         hit_ranks = [i for i, cid in enumerate(ids, 1) if cid in gold]
         rec.update(recall_at_5=len(set(ids[:5]) & set(gold)) / len(gold), mrr=1 / hit_ranks[0] if hit_ranks else 0.0,
-                   context_recall=len(set(ids) & set(gold)) / len(gold), missing=sorted(set(gold) - set(ids)))
+                   context_recall=len(set(ids) & set(gold)) / len(gold), missing=sorted(set(gold) - set(ids)),
+                   context_precision=len(set(ids) & set(gold)) / len(ids) if ids else 0.0)
     return rec
 
 
@@ -61,6 +69,7 @@ def summarise_retrieval(records: list[dict], threshold: float) -> dict:
     for name, subset in (("all", ans), ("single", [r for r in ans if r["category"] == "single"]), ("multi", [r for r in ans if r["category"] == "multi"])):
         out[name] = {"n": len(subset), "recall_at_5": mean(r["recall_at_5"] for r in subset), "mrr": mean(r["mrr"] for r in subset),
                      "context_recall": mean(r["context_recall"] for r in subset),
+                     "context_precision": mean(r["context_precision"] for r in subset),
                      "fully_supported": mean(float(not r["missing"]) for r in subset)}
     out["restricted_passages_exposed"] = sum(len(r["restricted_exposed"]) for r in records)
     out["gate_abstained_when_it_should"] = mean(float(gated(r)) for r in should_abstain)
@@ -74,12 +83,14 @@ def summarise_retrieval(records: list[dict], threshold: float) -> dict:
 def answer_record(q: dict, result: dict) -> dict:
     gold_docs = {e.split("#")[0] for e in q["evidence"]}
     cited = [c["doc_id"] for c in result["citations"]]
+    answered = bool(result["answerable"])
     rec = {"id": q["id"], "category": q["category"], "answerable": result["answerable"], "abstain_reason": result["abstain_reason"],
            "answer": result["answer"], "citations": [c["source_id"] for c in result["citations"]], "generator": result["generator"],
            "input_tokens": result["usage"]["input_tokens"], "output_tokens": result["usage"]["output_tokens"],
            "cost_usd": result["usage"]["cost_usd"], "latency_ms": result["timings_ms"]["total"], "warnings": result["warnings"]}
     if q["expect_answer"]:
-        rec["correct"] = bool(result["answerable"]) and grade(result["answer"], q["include"], q["exclude"])
+        rec["correct"] = answered and grade(result["answer"], q["include"], q["exclude"])
+        rec["fact_coverage"] = fact_coverage(result["answer"], q["include"]) if answered else 0.0
         rec["citation_precision"] = (sum(d in gold_docs for d in cited) / len(cited)) if cited else None
     else:
         rec["correct"] = not result["answerable"]
@@ -96,6 +107,7 @@ def summarise_answers(records: list[dict]) -> dict:
     called = [r for r in records if r["input_tokens"]]
     return {
         "single_hop_correct": rate("single"), "multi_hop_correct": rate("multi"),
+        "fact_coverage": mean(r["fact_coverage"] for r in records if "fact_coverage" in r),
         "citation_precision": mean(precisions),
         "unanswerable_abstained": rate("unanswerable"), "restricted_abstained": rate("restricted"),
         "false_abstention": mean(float(not r["answerable"]) for r in answerable),
@@ -110,15 +122,17 @@ def run(settings: Settings, split: str, generate_mode: str = "auto") -> dict:
     questions = [json.loads(line) for line in (settings.paths.data / "eval" / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
     questions = [q for q in questions if q["split"] == split]
     engine = Engine(settings)
-    generate = generate_mode == "on" or (generate_mode == "auto" and engine.generator.name == "claude")
-    if generate and engine.generator.name != "claude":
-        raise SystemExit("--generate on needs Claude credentials: run `ant auth login` or set ANTHROPIC_API_KEY")
+    has_llm = engine.generator.name != "extractive"
+    generate = generate_mode == "on" or (generate_mode == "auto" and has_llm)
+    if generate and not has_llm:
+        raise SystemExit("--generate on needs an LLM: run `ant auth login`, set ANTHROPIC_API_KEY, or set EKIE_MODELS_GENERATOR=ollama")
     threshold = settings.abstention.min_rerank_score
     engine.retrieve("warm up the models", "employee")
 
     report = {"split": split, "n_questions": len(questions), "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "config": {"embedding": settings.models.embedding, "reranker": settings.models.reranker,
-                         "llm": settings.models.llm if generate else None, "llm_effort": settings.models.llm_effort if generate else None,
+                         "llm": engine.generator.model if generate else None,
+                         "llm_effort": settings.models.llm_effort if generate and engine.generator.name == "claude" else None,
                          "retrieval": settings.retrieval.model_dump(), "min_rerank_score": threshold},
               "hardware": f"{platform.processor() or platform.machine()}, CPU only", "retrieval": {}, "answers": {}, "per_question": {}}
 
@@ -164,10 +178,10 @@ def render_markdown(rep: dict) -> str:
     out = [f"# Evaluation: {rep['split']} split ({rep['n_questions']} questions)", "",
            f"Generated {rep['generated_at']} on {rep['hardware']}. Embedding `{rep['config']['embedding']}`, reranker `{rep['config']['reranker']}`, "
            f"LLM `{rep['config']['llm'] or 'not run'}`.", "", "## Retrieval", "",
-           "| Variant | Recall@5 | MRR | Evidence in context | Fully supported: single-hop | Fully supported: multi-hop | Restricted passages exposed | Context tokens (est.) | p50 ms | p95 ms |",
-           "|---|---|---|---|---|---|---|---|---|---|"]
+           "| Variant | Recall@5 | MRR | Evidence in context | Context precision | Fully supported: single-hop | Fully supported: multi-hop | Restricted passages exposed | Context tokens (est.) | p50 ms | p95 ms |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
     for label, m in rep["retrieval"].items():
-        out.append(f"| {label} | {f(m['all']['recall_at_5'])} | {f(m['all']['mrr'])} | {f(m['all']['context_recall'], True)} | {f(m['single']['fully_supported'], True)} | "
+        out.append(f"| {label} | {f(m['all']['recall_at_5'])} | {f(m['all']['mrr'])} | {f(m['all']['context_recall'], True)} | {f(m['all']['context_precision'], True)} | {f(m['single']['fully_supported'], True)} | "
                    f"{f(m['multi']['fully_supported'], True)} | {m['restricted_passages_exposed']} | {m['context_tokens_mean']} | {m['latency_ms']['p50']:.0f} | {m['latency_ms']['p95']:.0f} |")
     g = rep["retrieval"]["hybrid + graph"]
     out += ["", f"Answerable questions: {g['n_answerable']} ({g['single']['n']} single-hop, {g['multi']['n']} multi-hop). The graph route was taken for {f(g['graph_route_share'], True)} of all questions.",
@@ -177,14 +191,14 @@ def render_markdown(rep: dict) -> str:
             + (f", {f(rep['security_role_control']['correct'], True)} answered correctly." if rep['security_role_control']['correct'] is not None else "."), ""]
     if rep["answers"]:
         out += ["## Answers", "",
-                "| Variant | Single-hop correct | Multi-hop correct | Citation precision | Unanswerable abstained | Restricted abstained | False abstention | Input tokens / call | p50 ms | p95 ms | Cost (USD) |",
-                "|---|---|---|---|---|---|---|---|---|---|---|"]
+                "| Variant | Single-hop correct | Multi-hop correct | Fact coverage | Citation precision | Unanswerable abstained | Restricted abstained | False abstention | Input tokens / call | p50 ms | p95 ms | Cost (USD) |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for label, m in rep["answers"].items():
-            out.append(f"| {label} | {f(m['single_hop_correct'], True)} | {f(m['multi_hop_correct'], True)} | {f(m['citation_precision'], True)} | {f(m['unanswerable_abstained'], True)} | "
+            out.append(f"| {label} | {f(m['single_hop_correct'], True)} | {f(m['multi_hop_correct'], True)} | {f(m['fact_coverage'], True)} | {f(m['citation_precision'], True)} | {f(m['unanswerable_abstained'], True)} | "
                        f"{f(m['restricted_abstained'], True)} | {f(m['false_abstention'], True)} | {m['input_tokens_mean']} | {m['latency_ms']['p50']:.0f} | {m['latency_ms']['p95']:.0f} | {m['cost_usd_total']} |")
         out.append("")
     else:
-        out += ["## Answers", "", "Not run: no hosted LLM was configured for this run, so answer correctness, citation precision and LLM-level abstention are not measured here.", ""]
+        out += ["## Answers", "", "Not run: no LLM was configured for this run, so answer correctness, fact coverage, citation precision and LLM-level abstention are not measured here.", ""]
     out += ["## Failures", ""]
     for label, data in rep["per_question"].items():
         if label == "security_role_control":

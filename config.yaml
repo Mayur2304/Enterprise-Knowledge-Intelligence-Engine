@@ -14,7 +14,12 @@ models:
   llm_effort: medium
   llm_fallbacks: true        # server-side refusal fallback (beta) on models that support it
   llm_timeout_seconds: 60
-  generator: auto            # auto | claude | extractive  (auto = claude when credentials exist)
+  generator: auto            # auto | claude | ollama | extractive  (auto = claude when credentials exist)
+  # Used only when generator is ollama: a local open-source model served by Ollama, no key and no cost.
+  ollama_model: llama3.2:3b
+  ollama_url: http://localhost:11434
+  ollama_num_ctx: 4096       # context window in tokens; the prompt is about 2,000, and Ollama cuts off what does not fit
+  ollama_timeout_seconds: 180   # the first call also loads the model into memory
 
 chunking:
   whole_doc_types: [runbook, ownership]   # short procedural documents stay in one chunk
@@ -33,6 +38,15 @@ retrieval:
 
 abstention:
   min_rerank_score: -3.0     # tuned on the development questions only, see docs/evaluation.md
+
+# The LLM that scores answers in `ekie judge` (DeepEval). A stronger judge gives more trustworthy scores.
+judge:
+  provider: ollama           # ollama | claude
+  model: llama3.2:3b
+  threshold: 0.7             # a case passes a metric when its score is at least this
+  timeout_seconds: 300       # per judge call; DeepEval's own limit of about 90 s is too short for a local model
+  max_output_tokens: 1500    # local judge only: a small model can loop, repeating verdicts until the timeout
+  repeat_penalty: 1.3        # local judge only: stops that loop
 
 # Which access labels each role may read. The filter is applied inside every retriever.
 roles:

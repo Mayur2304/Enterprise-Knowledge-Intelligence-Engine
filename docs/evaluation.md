@@ -25,10 +25,12 @@ Reproduce with `uv run ekie eval --split dev` and `uv run ekie eval --split test
 | Recall@5 | Share of a question's evidence chunks found in the top 5 passages, averaged over answerable questions. Multi-hop questions have up to 8 evidence chunks, so this cannot reach 1.0 for them |
 | MRR | 1 / rank of the first evidence chunk, averaged over answerable questions |
 | Evidence in context | Share of evidence chunks present anywhere in the final context (up to 14 passages, 1100 estimated tokens) |
+| Context precision | Share of the passages in the final context that are labelled evidence, averaged over answerable questions. Low by design for single-hop questions: one evidence chunk among up to 14 passages scores 7% |
 | Fully supported | Share of questions where every evidence chunk is in the final context. The retrieval-side ceiling for answer correctness |
 | Restricted passages exposed | Count of restricted chunks, or relationship lines naming restricted incidents, returned to the employee role across all questions. Target: 0 |
 | Gate abstention | Share of unanswerable and restricted questions stopped by the rerank-score gate before any LLM call |
 | Answer correct | The answer contains every required fact and none of the excluded strings (whole-token match, case-insensitive). Strict: a correct answer that mentions an excluded name while ruling it out is counted wrong |
+| Fact coverage | Share of the required facts the answer contains. Same matching as "answer correct", but with partial credit and without the excluded strings |
 | Citation precision | Share of validated citations that point at a document holding labelled evidence |
 | Unanswerable / restricted abstained | Share of those questions where the final response is "not answerable" |
 | Latency | Wall clock per question on a Ryzen 5 3550H laptop, CPU only, models warm. With 30 questions, p95 is close to the second-slowest query |
@@ -58,12 +60,24 @@ Gate (rerank score below -3.0, graph found nothing): stopped 6 of 10 unanswerabl
 
 Security-role control: 90% of restricted evidence retrieved on development, 100% on test.
 
+Context precision was added after these runs. The figures below are computed from the saved per-question output of the same runs, not from a new run.
+
+| Variant | Development | Held-out test |
+|---|---|---|
+| Dense, no rerank (baseline) | 13% | 13% |
+| Dense + rerank | 14% | 13% |
+| Hybrid + rerank | 15% | 13% |
+| Hybrid + graph + rerank | 21% | 17% |
+
+Most of what fills the 14-passage context is not labelled evidence. The graph route raises precision because the passages it adds are mostly the bridge passages a multi-hop question needs.
+
 ## Answer results
 
-**Not run.** No hosted LLM credentials were available when this report was produced, so answer correctness, citation precision, LLM-level abstention, end-to-end latency and cost per question are not measured. To fill them in:
+**Not run.** No LLM was available when this report was produced, so answer correctness, fact coverage, citation precision, LLM-level abstention, end-to-end latency and cost per question are not measured. To fill them in, configure an LLM (Claude, or a free local model through Ollama):
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+# or: ollama pull llama3.2:3b, then set EKIE_MODELS_GENERATOR=ollama
 uv run ekie eval --split dev     # look at failures here first
 uv run ekie eval --split test    # then report this one
 ```
@@ -71,6 +85,41 @@ uv run ekie eval --split test    # then report this one
 Each split makes up to 95 LLM calls (30 questions for each of the three reranked variants, plus 5 control questions; questions stopped by the gate make none), each with an estimated 1,300 input tokens. The model is `claude-opus-5-6` by default and can be changed with `EKIE_MODELS_LLM`.
 
 Until that is run, "fully supported" is the best available proxy: it is the share of questions where a correct answer is possible from the context at all.
+
+## LLM-judged evaluation
+
+`ekie eval` grades answers by matching labelled strings. That cannot tell whether an answer is supported by its passages or whether it addresses the question, so a second command scores those with an LLM judge, using [DeepEval](https://deepeval.com). The code is in [src/ekie/evaluation/judge.py](../src/ekie/evaluation/judge.py).
+
+The checks are arranged in tiers, so a low score points at one component:
+
+| Tier | What is run | Metric | What the judge is asked |
+|---|---|---|---|
+| Retriever | Retrieval only | Contextual recall | Do the retrieved passages contain everything the reference answer needs? |
+| | | Contextual precision | Are the passages that matter ranked above the ones that do not? |
+| Generator | The generator on the labelled evidence, so a low score cannot be blamed on retrieval | Faithfulness | Is every claim in the answer supported by the passages it was given? Also called groundedness |
+| | | Answer relevancy | Does the answer address the question that was asked? |
+| Pipeline (the RAG triad) | The live pipeline | Contextual relevancy | How much of the retrieved text is relevant to the question? |
+| | | Faithfulness | As above, against the passages and relationship paths the generator actually saw |
+| | | Answer relevancy | As above |
+| Application | The live pipeline | Correctness (G-Eval) | Do the facts in the answer agree with the reference answer? Judges truth, not coverage |
+| | | Completeness (G-Eval) | Does the answer cover every fact in the reference answer? Judges coverage, not truth |
+
+Each metric gives a score from 0 to 1 per question, and a case passes at 0.7 or more. The report gives the pass rate and the average, lowest and highest score for each metric separately, and lists every case below the threshold with the judge's reason.
+
+```bash
+uv sync --group judge                              # installs DeepEval (optional dependency)
+ollama pull llama3.2:3b                            # the default judge, set under `judge:` in config.yaml
+EKIE_MODELS_GENERATOR=ollama uv run --group judge ekie judge --split dev --limit 3    # try three questions first
+uv run --group judge ekie judge --split dev --tier retriever                          # one tier; this one needs no generator
+```
+
+Things to know before reading the scores:
+
+- **Only answerable questions are judged** (20 per split), because the metrics need a reference answer. Refusal behaviour is measured by `ekie eval`.
+- **The reference answer is built from the labelled facts**, for example "The correct answer is: Amara Nwosu; Ingrid Solberg." The questions were not written with full reference sentences.
+- **The judge's quality limits the scores' meaning.** A 3-billion-parameter local model is a weak and noisy judge, and it is the same model that writes the answers by default. Treat its scores as a rough signal and read the listed reasons. Set `judge.provider: claude` for a stronger judge.
+- **It is slow on a local model.** One question across all four tiers takes roughly 35 judge calls, because contextual relevancy reads each passage separately. Judge errors (output the judge returned in the wrong form) are counted per metric and scored as failed cases.
+- **DeepEval's telemetry is switched off** by the command, so questions and scores stay on the machine.
 
 ## What was tuned, and on what
 

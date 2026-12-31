@@ -95,6 +95,11 @@ def show_result(result: dict) -> None:
                + ", ".join(f"{k} {v:.0f}" for k, v in result["timings_ms"].items()))
 
 
+def pct(value) -> str:
+    """Reports saved before a metric was added do not have it."""
+    return "n/a" if value is None else f"{value:.0%}"
+
+
 def show_evaluation() -> None:
     path = ROOT / "results" / "eval_test.json"
     if not path.exists():
@@ -106,6 +111,7 @@ def show_evaluation() -> None:
     for label, m in report["retrieval"].items():
         rows.append({"Retrieval strategy": label.capitalize(),
                      "Evidence in context": f"{m['all']['context_recall']:.0%}",
+                     "Context precision": pct(m["all"].get("context_precision")),
                      "Multi-hop, all evidence found": f"{round(m['multi']['fully_supported'] * m['multi']['n'])} of {m['multi']['n']}",
                      "Single-hop, all evidence found": f"{round(m['single']['fully_supported'] * m['single']['n'])} of {m['single']['n']}",
                      "MRR": f"{m['all']['mrr']:.2f}",
@@ -115,18 +121,19 @@ def show_evaluation() -> None:
     if report["answers"]:
         st.markdown("**Answer quality**")
         st.dataframe([{"Retrieval strategy": k.capitalize(), "Single-hop correct": f"{m['single_hop_correct']:.0%}", "Multi-hop correct": f"{m['multi_hop_correct']:.0%}",
-                       "Citation precision": "n/a" if m["citation_precision"] is None else f"{m['citation_precision']:.0%}",
+                       "Fact coverage": pct(m.get("fact_coverage")), "Citation precision": pct(m["citation_precision"]),
                        "Unanswerable refused": f"{m['unanswerable_abstained']:.0%}", "Restricted refused": f"{m['restricted_abstained']:.0%}"}
                       for k, m in report["answers"].items()], hide_index=True, width="stretch")
     else:
-        st.caption("Answer correctness and citation precision have not been measured yet; they need a hosted LLM run.")
+        st.caption("Answer correctness and citation precision have not been measured yet; they need a run with an LLM.")
     st.markdown("The graph route is what makes multi-hop questions answerable. It is unnecessary for single-hop questions, "
                 "and it fails when a question does not name a service, team or incident. Details are in `docs/evaluation.md`.")
 
 
 secrets_to_env()
 engine = get_engine()
-llm_on = engine.generator.name == "claude"
+llm_on = engine.generator.name != "extractive"
+metered = engine.generator.name == "claude"   # only the hosted LLM costs money, so only it gets a session allowance
 
 with st.sidebar:
     st.header("Settings")
@@ -137,7 +144,8 @@ with st.sidebar:
     st.caption(f"{manifest['documents']} documents · {len(engine.retriever.chunks)} passages · "
                f"{sum(manifest['graph']['nodes'].values())} graph entities · {sum(manifest['graph']['edges'].values())} relationships")
     if llm_on:
-        st.caption(f"Answers are written by {engine.s.models.llm}. This demo allows {MAX_LLM_QUESTIONS} questions per session.")
+        st.caption(f"Answers are written by {engine.generator.model}"
+                   + (f". This demo allows {MAX_LLM_QUESTIONS} questions per session." if metered else ", running locally with Ollama."))
     else:
         st.caption("No LLM key is configured, so answers show the best-matching passages word for word.")
     st.caption("All company data is fictional.")
@@ -159,7 +167,7 @@ with ask_tab:
 
     if (submitted or st.session_state.pop("run", False)) and len(question.strip()) >= 3:
         used = st.session_state.get("llm_questions", 0)
-        if llm_on and used >= MAX_LLM_QUESTIONS:
+        if metered and used >= MAX_LLM_QUESTIONS:
             st.error(f"This demo session has used its {MAX_LLM_QUESTIONS} questions. Reload the page to start a new session.")
         else:
             with st.spinner("Searching…"):

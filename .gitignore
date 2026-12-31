@@ -7,3 +7,4 @@ __pycache__/
 index/
 logs/
 .streamlit/secrets.toml
+results/judge_*
